@@ -225,13 +225,9 @@ async fn zoned_occurrences(tzid: &str) -> Vec<Occurrence> {
     tokio::fs::write(&file, zoned(tzid))
         .await
         .expect("a written fixture");
-    let fetch = read(
-        None,
-        CalendarSourceKind::Ical,
-        file.to_string_lossy().into_owned(),
-    )
-    .await
-    .expect("a readable document");
+    let fetch = read(None, Kind::Feed, file.to_string_lossy().into_owned())
+        .await
+        .expect("a readable document");
     expand(&fetch.documents[0].calendar, window())
 }
 

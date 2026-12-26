@@ -18,14 +18,11 @@ async fn a_calendar_with_no_sources_publishes_an_empty_list_and_stays_healthy() 
 #[tokio::test]
 async fn a_source_that_cannot_be_read_degrades_without_naming_its_uri() {
     let uri = "file:///nonexistent/glimpse-test-secret-token.ics";
-    let mock = settled(
-        vec![source("work", CalendarSourceKind::Ical, uri)],
-        |mock| {
-            mock.health()
-                .iter()
-                .any(|state| matches!(state, ServiceState::Degraded { .. }))
-        },
-    )
+    let mock = settled(vec![feed("work", uri)], |mock| {
+        mock.health()
+            .iter()
+            .any(|state| matches!(state, ServiceState::Degraded { .. }))
+    })
     .await;
 
     let degraded: Vec<String> = mock
@@ -61,7 +58,7 @@ async fn a_directory_source_reads_the_ics_files_in_it() {
 
     let read = read(
         None,
-        CalendarSourceKind::Directory,
+        Kind::Directory,
         root.path().to_string_lossy().into_owned(),
     )
     .await;
@@ -126,11 +123,7 @@ async fn a_source_that_comes_back_under_the_cap_clears_its_mark() {
         .await
         .expect("a written fixture");
 
-    let live = Live::start(vec![source(
-        "crowd",
-        CalendarSourceKind::Directory,
-        &root.path().to_string_lossy(),
-    )]);
+    let live = Live::start(vec![folder("crowd", &root.path().to_string_lossy())]);
     assert!(
         live.until(|mock| marks(mock).iter().any(|mark| mark.is_some()))
             .await,
@@ -160,11 +153,7 @@ async fn removing_a_truncated_source_removes_its_mark() {
     .await
     .expect("a written fixture");
 
-    let live = Live::start(vec![source(
-        "crowd",
-        CalendarSourceKind::Directory,
-        &root.path().to_string_lossy(),
-    )]);
+    let live = Live::start(vec![folder("crowd", &root.path().to_string_lossy())]);
     assert!(
         live.until(|mock| marks(mock).iter().any(|mark| mark.is_some()))
             .await,
@@ -228,11 +217,7 @@ async fn a_watched_directory_is_read_at_start_and_again_when_a_file_arrives() {
     .await
     .expect("a written fixture");
 
-    let live = Live::start(vec![source(
-        "local",
-        CalendarSourceKind::Directory,
-        &root.path().to_string_lossy(),
-    )]);
+    let live = Live::start(vec![folder("local", &root.path().to_string_lossy())]);
 
     assert!(
         live.until(|mock| holds(mock, "First")).await,
@@ -259,68 +244,72 @@ fn only_a_source_that_reaches_the_network_is_given_a_timer() {
     let table = [
         (
             "dir bare path",
-            source("d", CalendarSourceKind::Directory, "/tmp/cal"),
+            Kind::Directory,
+            "/tmp/cal",
             fresh,
             true,
             false,
         ),
         (
             "dir file url",
-            source("d", CalendarSourceKind::Directory, "file:///tmp/cal"),
+            Kind::Directory,
+            "file:///tmp/cal",
             fresh,
             true,
             false,
         ),
         (
             "dir given a feed",
-            source(
-                "d",
-                CalendarSourceKind::Directory,
-                "https://example.test/a.ics",
-            ),
+            Kind::Directory,
+            "https://example.test/a.ics",
             fresh,
             true,
             false,
         ),
         (
             "ical https",
-            source("h", CalendarSourceKind::Ical, "https://example.test/a.ics"),
+            Kind::Feed,
+            "https://example.test/a.ics",
             fresh,
             false,
             true,
         ),
         (
             "ical bare path",
-            source("f", CalendarSourceKind::Ical, "/tmp/a.ics"),
+            Kind::Feed,
+            "/tmp/a.ics",
             fresh,
             true,
             false,
         ),
         (
             "ical file url",
-            source("f", CalendarSourceKind::Ical, "file:///tmp/a.ics"),
+            Kind::Feed,
+            "file:///tmp/a.ics",
             fresh,
             true,
             false,
         ),
         (
             "ical webcal",
-            source("w", CalendarSourceKind::Ical, "webcal://x.test/a.ics"),
+            Kind::Feed,
+            "webcal://x.test/a.ics",
             fresh,
             false,
             true,
         ),
         (
             "sidecar, known remote",
-            source("side", CalendarSourceKind::Ical, "file:///tmp/a.url"),
+            Kind::Feed,
+            "file:///tmp/a.url",
             sidecar,
             true,
             true,
         ),
     ];
 
-    for (name, source, remote, watch, timer) in table {
-        let got = declares(&source, remote);
+    for (name, kind, uri, remote, watch, timer) in table {
+        let got = declares(kind, uri, remote);
         assert_eq!(got.watch, watch, "{name}: watch");
         assert_eq!(got.timer, timer, "{name}: timer");
     }
@@ -360,11 +349,7 @@ async fn a_sidecar_resolves_to_a_fetch_and_a_plain_file_does_not() {
 #[tokio::test]
 async fn a_directory_source_pointed_at_a_feed_says_so_instead_of_going_quiet() {
     let mock = settled(
-        vec![source(
-            "wrong",
-            CalendarSourceKind::Directory,
-            "https://example.test/a.ics",
-        )],
+        vec![folder("wrong", "https://example.test/a.ics")],
         |mock| {
             mock.health()
                 .iter()
@@ -392,9 +377,8 @@ async fn a_local_ical_file_is_re_read_when_it_changes() {
         .await
         .expect("a written fixture");
 
-    let live = Live::start(vec![source(
+    let live = Live::start(vec![feed(
         "localfile",
-        CalendarSourceKind::Ical,
         &format!("file://{}", file.display()),
     )]);
 
@@ -420,18 +404,11 @@ async fn a_directory_that_is_not_there_reports_the_read_rather_than_the_watch() 
     let root = tempfile::tempdir().expect("a scratch directory");
     let missing = root.path().join("no-such-directory");
 
-    let mock = settled(
-        vec![source(
-            "typo",
-            CalendarSourceKind::Directory,
-            &missing.to_string_lossy(),
-        )],
-        |mock| {
-            mock.health()
-                .iter()
-                .any(|state| matches!(state, ServiceState::Degraded { .. }))
-        },
-    )
+    let mock = settled(vec![folder("typo", &missing.to_string_lossy())], |mock| {
+        mock.health()
+            .iter()
+            .any(|state| matches!(state, ServiceState::Degraded { .. }))
+    })
     .await;
 
     let degraded: Vec<String> = mock
@@ -457,7 +434,7 @@ async fn a_directory_with_nothing_in_it_is_reported_rather_than_read_as_empty() 
 
     let read = read(
         None,
-        CalendarSourceKind::Directory,
+        Kind::Directory,
         root.path().to_string_lossy().into_owned(),
     )
     .await;
@@ -529,11 +506,7 @@ async fn directory(name: &str, files: &[(&str, String)]) -> (tempfile::TempDir, 
             .await
             .expect("a written fixture");
     }
-    let calendar = source(
-        name,
-        CalendarSourceKind::Directory,
-        &root.path().to_string_lossy(),
-    );
+    let calendar = folder(name, &root.path().to_string_lossy());
     (root, calendar)
 }
 
@@ -737,11 +710,7 @@ async fn a_missing_file_is_failing_in_the_first_publication() {
     let root = tempfile::tempdir().expect("a scratch directory");
     let missing = root.path().join("gone.url");
     let mock = settled(
-        vec![source(
-            "gone",
-            CalendarSourceKind::Ical,
-            &format!("file://{}", missing.display()),
-        )],
+        vec![feed("gone", &format!("file://{}", missing.display()))],
         |mock| !mock.failing().is_empty(),
     )
     .await;

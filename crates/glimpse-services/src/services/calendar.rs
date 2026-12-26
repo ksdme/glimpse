@@ -7,7 +7,7 @@ use chrono::{
     DateTime, Days, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone as _, Utc,
 };
 use futures_util::{StreamExt as _, stream, stream::BoxStream};
-use glimpse_config::{CalendarSource, CalendarSourceKind, Update};
+use glimpse_config::{CalendarSource, Update};
 use glimpse_utils::clean;
 use icalendar::{
     Calendar as ICalendar, CalendarDateTime, Component as _, DatePerhapsTime, Event as IEvent,
@@ -221,27 +221,25 @@ fn distinct(sources: &[CalendarSource]) -> Vec<CalendarSource> {
     let mut seen = BTreeSet::new();
     sources
         .iter()
-        .filter(|source| seen.insert(source.id.clone()))
+        .filter(|source| seen.insert(source.id().to_owned()))
         .cloned()
         .collect()
-}
-
-fn misconfigured(source: &CalendarSource) -> Option<&'static str> {
-    match (source.kind, source.uri.is_empty()) {
-        (CalendarSourceKind::Eds, false) => Some("an `eds` source takes no `uri`"),
-        (CalendarSourceKind::Ical | CalendarSourceKind::Directory, true) => {
-            Some("it has no `uri` to read")
-        }
-        _ => None,
-    }
 }
 
 fn claimed(earlier: &[CalendarSource]) -> Vec<Vec<String>> {
     earlier
         .iter()
-        .filter(|source| source.kind == CalendarSourceKind::Eds && misconfigured(source).is_none())
-        .map(|source| source.calendars.clone())
+        .filter_map(|source| match source {
+            CalendarSource::Eds { calendars, .. } => Some(calendars.clone()),
+            CalendarSource::Ical { .. } | CalendarSource::Directory { .. } => None,
+        })
         .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Feed,
+    Directory,
 }
 
 struct Declares {
@@ -249,11 +247,11 @@ struct Declares {
     timer: bool,
 }
 
-fn declares(source: &CalendarSource, remote: bool) -> Declares {
-    let local = matches!(location(&source.uri), Ok(Location::Local(_)));
+fn declares(kind: Kind, uri: &str, remote: bool) -> Declares {
+    let local = matches!(location(uri), Ok(Location::Local(_)));
     Declares {
-        watch: local || source.kind == CalendarSourceKind::Directory,
-        timer: source.kind == CalendarSourceKind::Ical && (!local || remote),
+        watch: local || kind == Kind::Directory,
+        timer: kind == Kind::Feed && (!local || remote),
     }
 }
 
@@ -276,10 +274,6 @@ pub enum Watch {
         claimed: Vec<Vec<String>>,
         period: u64,
         attempt: u64,
-    },
-    Misconfigured {
-        id: String,
-        reason: &'static str,
     },
     Expand {
         generation: u64,
@@ -316,67 +310,65 @@ impl Service for Calendar {
         let mut declared = Vec::new();
 
         for (index, source) in self.sources.iter().enumerate() {
-            if let Some(reason) = misconfigured(source) {
-                let id = source.id.clone();
-                declared.push(Sub::stream(
-                    Watch::Misconfigured {
-                        id: source.id.clone(),
-                        reason,
-                    },
-                    move |_ctx| async move { failed_fetch(id, reason.to_owned()) },
-                ));
-                continue;
-            }
+            let (kind, uri, poll_interval) = match source {
+                CalendarSource::Ical {
+                    uri, poll_interval, ..
+                } => (Kind::Feed, uri, *poll_interval),
+                CalendarSource::Directory { uri, .. } => (Kind::Directory, uri, None),
+                CalendarSource::Eds {
+                    id,
+                    calendars,
+                    poll_interval,
+                    ..
+                } => {
+                    let period = poll_interval.unwrap_or(self.poll).max(MIN_POLL);
+                    let id = id.clone();
+                    let calendars = calendars.clone();
+                    let claimed = claimed(&self.sources[..index]);
 
-            if source.kind == CalendarSourceKind::Eds {
-                let period = source.poll_interval.unwrap_or(self.poll).max(MIN_POLL);
-                let id = source.id.clone();
-                let calendars = source.calendars.clone();
-                let claimed = claimed(&self.sources[..index]);
-
-                declared.push(Sub::interval(
-                    Watch::Eds {
-                        id: source.id.clone(),
-                        calendars: calendars.clone(),
-                        claimed: claimed.clone(),
-                        period,
-                        attempt: self.attempt,
-                    },
-                    Duration::from_secs(period),
-                    move |ctx| {
-                        let id = id.clone();
-                        let calendars = calendars.clone();
-                        let claimed = claimed.clone();
-                        async move {
-                            let result = eds::read(&ctx, &calendars, &claimed).await;
-                            Event::Fetched { id, result }
-                        }
-                    },
-                ));
-                continue;
-            }
+                    declared.push(Sub::interval(
+                        Watch::Eds {
+                            id: id.clone(),
+                            calendars: calendars.clone(),
+                            claimed: claimed.clone(),
+                            period,
+                            attempt: self.attempt,
+                        },
+                        Duration::from_secs(period),
+                        move |ctx| {
+                            let id = id.clone();
+                            let calendars = calendars.clone();
+                            let claimed = claimed.clone();
+                            async move {
+                                let result = eds::read(&ctx, &calendars, &claimed).await;
+                                Event::Fetched { id, result }
+                            }
+                        },
+                    ));
+                    continue;
+                }
+            };
 
             let remote = self
                 .fetched
-                .get(&source.id)
+                .get(source.id())
                 .is_some_and(|fetch| fetch.remote)
                 || self
                     .failures
-                    .get(&source.id)
+                    .get(source.id())
                     .is_some_and(|failing| !failing.failure.lasting);
-            let declares = declares(source, remote);
+            let declares = declares(kind, uri, remote);
 
             if declares.watch {
                 let client = self.client.clone();
-                let id = source.id.clone();
-                let uri = source.uri.clone();
-                let kind = source.kind;
+                let id = source.id().to_owned();
+                let uri = uri.clone();
                 let leading = !remote;
 
                 declared.push(Sub::stream(
                     Watch::Directory {
-                        id: source.id.clone(),
-                        uri: source.uri.clone(),
+                        id: id.clone(),
+                        uri: uri.clone(),
                         attempt: self.attempt,
                     },
                     move |_ctx| async move { watching(client, id, uri, kind, leading) },
@@ -384,15 +376,15 @@ impl Service for Calendar {
             }
 
             if declares.timer {
-                let period = source.poll_interval.unwrap_or(self.poll).max(MIN_POLL);
+                let period = poll_interval.unwrap_or(self.poll).max(MIN_POLL);
                 let client = self.client.clone();
-                let id = source.id.clone();
-                let uri = source.uri.clone();
+                let id = source.id().to_owned();
+                let uri = uri.clone();
 
                 declared.push(Sub::interval(
                     Watch::Poll {
-                        id: source.id.clone(),
-                        uri: source.uri.clone(),
+                        id: id.clone(),
+                        uri: uri.clone(),
                         period,
                         attempt: self.attempt,
                     },
@@ -401,7 +393,7 @@ impl Service for Calendar {
                         let client = client.clone();
                         let id = id.clone();
                         let uri = uri.clone();
-                        async move { reread(client, id, uri, CalendarSourceKind::Ical).await }
+                        async move { reread(client, id, uri, Kind::Feed).await }
                     },
                 ));
             }
@@ -416,7 +408,7 @@ impl Service for Calendar {
         }));
 
         if self.sources.iter().any(|source| {
-            !self.fetched.contains_key(&source.id) && !self.failures.contains_key(&source.id)
+            !self.fetched.contains_key(source.id()) && !self.failures.contains_key(source.id())
         }) {
             return declared;
         }
@@ -510,7 +502,7 @@ impl Service for Calendar {
                 let known: BTreeSet<String> = self
                     .sources
                     .iter()
-                    .map(|source| source.id.clone())
+                    .map(|source| source.id().to_owned())
                     .collect();
                 self.fetched.retain(|id, _| known.contains(id));
                 self.failures.retain(|id, _| known.contains(id));
@@ -533,7 +525,7 @@ impl Service for Calendar {
 
 impl Calendar {
     fn knows(&self, id: &str) -> bool {
-        self.sources.iter().any(|source| source.id == id)
+        self.sources.iter().any(|source| source.id() == id)
     }
 
     fn report(&self, ctx: &Ctx<Self>) {
@@ -554,10 +546,10 @@ impl Calendar {
         self.sources
             .iter()
             .filter_map(|source| {
-                let failing = self.failures.get(&source.id)?;
+                let failing = self.failures.get(source.id())?;
                 failing.settled().then(|| FailingSource {
-                    id: source.id.clone(),
-                    name: clean(source.name.as_deref().unwrap_or(&source.id), DETAIL),
+                    id: source.id().to_owned(),
+                    name: clean(source.name().unwrap_or(source.id()), DETAIL),
                     reason: clean(&failing.failure.reason, REASON),
                 })
             })
@@ -567,14 +559,17 @@ impl Calendar {
     fn loaded(&self) -> Vec<Loaded> {
         let mut loaded = Vec::new();
         for (source, color) in self.sources.iter().zip(colors(&self.sources)) {
-            let Some(fetch) = self.fetched.get(&source.id) else {
+            let Some(fetch) = self.fetched.get(source.id()) else {
                 continue;
             };
             for document in &fetch.documents {
                 loaded.push(Loaded {
-                    id: source.id.clone(),
-                    name: source.name.clone().or_else(|| document.name.clone()),
-                    color: match (&source.color, &document.color) {
+                    id: source.id().to_owned(),
+                    name: source
+                        .name()
+                        .map(str::to_owned)
+                        .or_else(|| document.name.clone()),
+                    color: match (source.color(), &document.color) {
                         (None, Some(own)) => own.clone(),
                         _ => color.clone(),
                     },
@@ -588,8 +583,8 @@ impl Calendar {
 
 fn colors(sources: &[CalendarSource]) -> impl Iterator<Item = String> + '_ {
     let mut palette = PALETTE.iter().cycle();
-    sources.iter().map(move |source| match &source.color {
-        Some(color) => color.clone(),
+    sources.iter().map(move |source| match source.color() {
+        Some(color) => color.to_owned(),
         None => palette.next().copied().unwrap_or_default().to_owned(),
     })
 }
@@ -806,20 +801,13 @@ async fn directory(uri: &str) -> Result<Vec<String>, String> {
     }
 }
 
-async fn read(
-    client: Option<reqwest::Client>,
-    kind: CalendarSourceKind,
-    uri: String,
-) -> Result<Fetch, Failure> {
+async fn read(client: Option<reqwest::Client>, kind: Kind, uri: String) -> Result<Fetch, Failure> {
     let (documents, remote) = match kind {
-        CalendarSourceKind::Ical => {
+        Kind::Feed => {
             let (document, remote) = feed(client, &uri).await?;
             (vec![document], remote)
         }
-        CalendarSourceKind::Directory => (directory(&uri).await?, false),
-        CalendarSourceKind::Eds => {
-            return Err("an `eds` source is not read from a `uri`".to_owned().into());
-        }
+        Kind::Directory => (directory(&uri).await?, false),
     };
 
     let documents = documents
@@ -931,12 +919,7 @@ fn midnight(day: NaiveDate) -> DateTime<Utc> {
         .map_or_else(|| start.and_utc(), |instant| instant.with_timezone(&Utc))
 }
 
-async fn reread(
-    client: Option<reqwest::Client>,
-    id: String,
-    uri: String,
-    kind: CalendarSourceKind,
-) -> Event {
+async fn reread(client: Option<reqwest::Client>, id: String, uri: String, kind: Kind) -> Event {
     let result = read(client, kind, uri).await;
     Event::Fetched { id, result }
 }
@@ -955,12 +938,12 @@ fn watching(
     client: Option<reqwest::Client>,
     id: String,
     uri: String,
-    kind: CalendarSourceKind,
+    kind: Kind,
     leading: bool,
 ) -> BoxStream<'static, Event> {
     let root = match (location(&uri), kind) {
-        (Ok(Location::Local(path)), CalendarSourceKind::Directory) => path,
-        (Ok(Location::Local(path)), CalendarSourceKind::Ical) => match path.parent() {
+        (Ok(Location::Local(path)), Kind::Directory) => path,
+        (Ok(Location::Local(path)), Kind::Feed) => match path.parent() {
             Some(parent) => parent.to_path_buf(),
             None => return failed_fetch(id, "its path has no directory to watch".to_owned()),
         },

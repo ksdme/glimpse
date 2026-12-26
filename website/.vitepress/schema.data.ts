@@ -129,6 +129,37 @@ export default defineLoader({
       return type ?? "value";
     };
 
+    const variants = (node?: Json): Json[] | undefined =>
+      node?.oneOf?.length && node.oneOf.every((alt: Json) => alt.properties) ? node.oneOf : undefined;
+
+    const collectVariants = (path: string, node: Json, array: boolean) => {
+      const alternatives = variants(node) ?? [];
+      const tag = Object.keys(alternatives[0].properties).find((key) =>
+        alternatives.every((alt) => alt.properties[key]?.const !== undefined),
+      );
+      if (!tag) throw new Error(`the config table ${path} has alternatives with no shared tag`);
+      for (const alt of alternatives) {
+        const { [tag]: chosen, ...properties } = alt.properties;
+        collect(`${path}.${chosen.const}`, { ...alt, properties }, array);
+      }
+      tables[path] = {
+        path,
+        array,
+        description: block(node.description),
+        options: [
+          {
+            key: tag,
+            type: "one of",
+            description: "",
+            values: alternatives.map((alt) => ({
+              value: literal(alt.properties[tag].const),
+              description: inline(alt.description),
+            })),
+          },
+        ],
+      };
+    };
+
     const collect = (path: string, raw: Json, array = false) => {
       const node = deref(raw);
       const options: Option[] = [];
@@ -155,6 +186,11 @@ export default defineLoader({
           option.defaultToml = fallback.map((entry: Json) => `[[${header}]]\n${toml(entry)}`).join("\n\n");
         } else if (!nested) {
           option.default = literal(fallback);
+        }
+        if (item && variants(item)) {
+          delete option.default;
+          option.table = header;
+          collectVariants(header, item, true);
         }
         if (nested) {
           option.table = (ref && shared.get(ref)) || header;

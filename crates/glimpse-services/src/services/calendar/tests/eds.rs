@@ -4,9 +4,12 @@ use super::super::eds::{answered, chosen, named, within, wrapped};
 use super::*;
 
 fn eds(id: &str, calendars: &[&str]) -> CalendarSource {
-    CalendarSource {
+    CalendarSource::Eds {
+        id: id.to_owned(),
         calendars: calendars.iter().map(|name| (*name).to_owned()).collect(),
-        ..source(id, CalendarSourceKind::Eds, "")
+        name: None,
+        poll_interval: None,
+        color: None,
     }
 }
 
@@ -137,18 +140,11 @@ fn a_list_naming_no_enabled_calendar_is_a_typo_and_a_claimed_one_is_not() {
 }
 
 #[test]
-fn a_misconfigured_earlier_entry_claims_nothing() {
+fn only_an_eds_entry_claims_calendars() {
     let earlier = [
         eds("work", &["Work"]),
-        CalendarSource {
-            uri: "https://one.example/a.ics".to_owned(),
-            ..eds("broken", &["Home"])
-        },
-        source(
-            "feed",
-            CalendarSourceKind::Ical,
-            "https://one.example/a.ics",
-        ),
+        feed("feed", "https://one.example/a.ics"),
+        folder("folder", "/tmp/cal"),
         eds("rest", &[]),
     ];
 
@@ -261,33 +257,6 @@ fn a_libical_timezone_name_is_expanded_in_that_zone() {
 }
 
 #[tokio::test]
-async fn a_source_whose_type_and_uri_disagree_fails_with_the_reason() {
-    let sources = vec![
-        source("feed", CalendarSourceKind::Ical, ""),
-        source("folder", CalendarSourceKind::Directory, ""),
-        source(
-            "gnome",
-            CalendarSourceKind::Eds,
-            "https://one.example/a.ics",
-        ),
-    ];
-
-    let observation = settled(sources, |mock| mock.failing().len() == 3).await;
-
-    assert_eq!(
-        reasons(&observation),
-        [
-            ("feed".to_owned(), "it has no `uri` to read".to_owned()),
-            ("folder".to_owned(), "it has no `uri` to read".to_owned()),
-            (
-                "gnome".to_owned(),
-                "an `eds` source takes no `uri`".to_owned()
-            ),
-        ]
-    );
-}
-
-#[tokio::test]
 async fn an_eds_source_without_a_session_bus_fails_at_once() {
     let observation = settled(vec![eds("gnome", &[])], |mock| !mock.failing().is_empty()).await;
 
@@ -328,10 +297,12 @@ async fn an_eds_event_carries_its_own_calendar_name_and_color() {
 
 #[tokio::test]
 async fn a_configured_name_and_color_override_every_matched_calendar() {
-    let live = Live::start(vec![CalendarSource {
+    let live = Live::start(vec![CalendarSource::Eds {
+        id: "work".to_owned(),
+        calendars: vec!["Work".to_owned(), "Home".to_owned()],
         name: Some("Job".to_owned()),
+        poll_interval: None,
         color: Some("purple".to_owned()),
-        ..eds("work", &["Work", "Home"])
     }]);
     live.sender
         .send(fetched(

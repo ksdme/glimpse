@@ -18,6 +18,12 @@ applet table changes only that applet.
 
 <ConfigTable path="calendar.sources" describe />
 
+<ConfigTable path="calendar.sources.ical" header='[[calendar.sources]] with type = "ical"' describe />
+
+<ConfigTable path="calendar.sources.directory" header='[[calendar.sources]] with type = "directory"' describe />
+
+<ConfigTable path="calendar.sources.eds" header='[[calendar.sources]] with type = "eds"' describe />
+
 ## next-event
 
 <ConfigTable path="applets.next-event" describe />

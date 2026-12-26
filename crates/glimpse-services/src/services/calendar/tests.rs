@@ -49,14 +49,21 @@ fn now() -> DateTime<Utc> {
         .expect("one instant")
 }
 
-fn source(id: &str, kind: CalendarSourceKind, uri: &str) -> CalendarSource {
-    CalendarSource {
+fn feed(id: &str, uri: &str) -> CalendarSource {
+    CalendarSource::Ical {
         id: id.to_owned(),
-        kind,
         uri: uri.to_owned(),
-        calendars: Vec::new(),
         name: None,
         poll_interval: None,
+        color: None,
+    }
+}
+
+fn folder(id: &str, uri: &str) -> CalendarSource {
+    CalendarSource::Directory {
+        id: id.to_owned(),
+        uri: uri.to_owned(),
+        name: None,
         color: None,
     }
 }
@@ -123,7 +130,7 @@ async fn crowd(count: usize) -> CalendarEvents {
         .expect("a written fixture");
     let fetch = read(
         None,
-        CalendarSourceKind::Directory,
+        Kind::Directory,
         root.path().to_string_lossy().into_owned(),
     )
     .await

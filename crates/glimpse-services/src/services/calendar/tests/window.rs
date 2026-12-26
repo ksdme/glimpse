@@ -83,12 +83,7 @@ async fn a_document_that_is_not_icalendar_is_a_failure_rather_than_an_empty_cale
         .await
         .expect("a written decoy");
 
-    let read = read(
-        None,
-        CalendarSourceKind::Ical,
-        file.to_string_lossy().into_owned(),
-    )
-    .await;
+    let read = read(None, Kind::Feed, file.to_string_lossy().into_owned()).await;
 
     assert!(
         read.is_err(),

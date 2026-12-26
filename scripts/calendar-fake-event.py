@@ -152,7 +152,6 @@ def print_config_hint(config_path: Path, target_dir: Path) -> None:
     print('name = "Local Test Events"')
     print(f'uri = "{uri}"')
     print('color = "#f6c343"')
-    print("poll-interval = 60")
 
 
 def parse_args() -> argparse.Namespace:

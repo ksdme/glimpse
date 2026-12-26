@@ -41,7 +41,7 @@ pub use applets::{
 };
 pub use bluetooth::Bluetooth;
 pub use brightness::Brightness;
-pub use calendar::{Calendar, Source as CalendarSource, SourceKind as CalendarSourceKind};
+pub use calendar::{Calendar, Source as CalendarSource};
 pub use clipboard::Clipboard;
 pub use color_format::ColorFormat;
 pub use geolocation::Geolocation;
