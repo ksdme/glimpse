@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use chrono::{TimeDelta, Utc};
 use futures_util::StreamExt as _;
-use glimpse_config::{CalendarSource, CalendarSourceKind, Config};
+use glimpse_config::{CalendarSource, Config};
 use glimpse_dbus::Buses;
 use glimpse_dbus::calendar::{Calendar1Proxy, CalendarProvider, decode_range};
 use glimpse_dbus::testing::PrivateBus;
@@ -15,11 +15,9 @@ use super::*;
 
 fn config(uri: String) -> Config {
     let mut config = Config::default();
-    config.calendar.sources.push(CalendarSource {
+    config.calendar.sources.push(CalendarSource::Ical {
         id: "work".into(),
-        kind: CalendarSourceKind::Ical,
         uri,
-        calendars: Vec::new(),
         name: Some("Work".into()),
         poll_interval: None,
         color: Some("purple".into()),
@@ -113,12 +111,13 @@ async fn a_restarted_provider_keeps_the_last_snapshot_until_all_sources_finish()
         "http://{}/work.ics",
         listener.local_addr().unwrap()
     ));
-    let mut local = config(file.to_string_lossy().into_owned())
-        .calendar
-        .sources
-        .remove(0);
-    local.id = "local".into();
-    document.calendar.sources.push(local);
+    document.calendar.sources.push(CalendarSource::Ical {
+        id: "local".into(),
+        uri: file.to_string_lossy().into_owned(),
+        name: Some("Work".into()),
+        poll_interval: None,
+        color: Some("purple".into()),
+    });
     let (mut restarted, calendar) =
         Running::<Calendar>::spawn(&document, Buses::unavailable("test"), ());
     let connection = bus.connection().await;

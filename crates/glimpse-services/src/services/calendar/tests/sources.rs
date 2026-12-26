@@ -10,35 +10,26 @@ fn a_poll_interval_under_the_floor_is_raised_to_it() {
 #[test]
 fn two_sources_sharing_an_id_are_reduced_to_the_first() {
     let sources = vec![
-        source(
-            "work",
-            CalendarSourceKind::Ical,
-            "https://one.example/a.ics",
-        ),
-        source(
-            "work",
-            CalendarSourceKind::Ical,
-            "https://two.example/b.ics",
-        ),
-        source(
-            "home",
-            CalendarSourceKind::Ical,
-            "https://one.example/c.ics",
-        ),
+        feed("work", "https://one.example/a.ics"),
+        feed("work", "https://two.example/b.ics"),
+        feed("home", "https://one.example/c.ics"),
     ];
     let kept = Config::from(&document(600, sources)).sources;
 
     assert_eq!(kept.len(), 2);
-    assert_eq!(kept[0].uri, "https://one.example/a.ics");
-    assert_eq!(kept[1].id, "home");
+    assert_eq!(kept[0], feed("work", "https://one.example/a.ics"));
+    assert_eq!(kept[1].id(), "home");
 }
 
 #[test]
 fn uncolored_sources_take_the_palette_in_order_and_colored_ones_keep_their_own() {
-    let plain = |id| source(id, CalendarSourceKind::Ical, "https://one.example/a.ics");
-    let colored = |id, color: &str| CalendarSource {
+    let plain = |id| feed(id, "https://one.example/a.ics");
+    let colored = |id: &str, color: &str| CalendarSource::Ical {
+        id: id.to_owned(),
+        uri: "https://one.example/a.ics".to_owned(),
+        name: None,
+        poll_interval: None,
         color: Some(color.to_owned()),
-        ..plain(id)
     };
     let sources = [
         colored("work", "#4285f4"),
@@ -195,7 +186,7 @@ async fn a_missing_calendar_directory_is_followed_once_created() {
         None,
         "work".to_owned(),
         calendars.to_string_lossy().into_owned(),
-        CalendarSourceKind::Directory,
+        Kind::Directory,
         true,
     );
 
